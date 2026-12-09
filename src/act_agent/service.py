@@ -21,8 +21,20 @@ from act_agent.settings import Settings
 from act_agent.skills.registry import SkillRegistry
 from act_agent.skills.router import SkillRouter
 from act_agent.skills.tools import build_skill_tools
+from act_agent.tracing import annotate_current_run, traced
 
 logger = logging.getLogger(__name__)
+
+
+def _context_inputs(inputs: dict) -> dict:
+    principal = inputs.get("principal")
+    return {
+        "session_id": inputs.get("session_id"),
+        "thread_id": inputs.get("thread_id"),
+        "request_id": inputs.get("request_id"),
+        "tenant_id": getattr(principal, "tenant_id", None),
+        "user_id": getattr(principal, "user_id", None),
+    }
 
 
 class AgentService:
@@ -33,6 +45,7 @@ class AgentService:
         self.llm = llm
         self.graph = graph
 
+    @traced("prepare_context", process_inputs=_context_inputs)
     async def _build_ctx(
         self,
         *,
@@ -54,6 +67,11 @@ class AgentService:
                 )
         mcp_tools = await self.mcp.get_tools(tenant_servers)
         tools = filter_tools_for_principal(mcp_tools, principal) + build_skill_tools(self.registry)
+        annotate_current_run(
+            mcp_servers=list(tenant_servers) if tenant_servers else list(self.mcp.base_servers),
+            mcp_tool_count=len(mcp_tools),
+            visible_tool_count=len(tools),
+        )
         return RunContext(
             principal=principal,
             tools=tools,
@@ -68,10 +86,20 @@ class AgentService:
             middleware=service_chain(),
         )
 
-    def _config(self, ctx: RunContext, thread_id: str) -> dict:
+    def _config(self, ctx: RunContext, thread_id: str, *, turn_kind: str = "message") -> dict:
         return {
             "configurable": {"thread_id": thread_id, "ctx": ctx},
             "recursion_limit": 40,
+            "run_name": "act-agent",
+            "tags": ["act-agent", f"tenant:{ctx.principal.tenant_id}", f"turn:{turn_kind}"],
+            "metadata": {
+                "session_id": ctx.session_id,
+                "thread_id": thread_id,
+                "tenant_id": ctx.principal.tenant_id,
+                "user_id": ctx.principal.user_id,
+                "request_id": ctx.request_id,
+                "turn_kind": turn_kind,
+            },
         }
 
     async def stream_turn(
@@ -99,7 +127,9 @@ class AgentService:
             yield {"event": "done", "status": "error"}
             return
 
-        config = self._config(ctx, thread_id)
+        config = self._config(
+            ctx, thread_id, turn_kind="resume" if message is None else "message"
+        )
         # 审计用户原始输入（message 或 resume 回答），切面内部做 PII 脱敏后落库
         user_text = message if message is not None else resume
         if user_text:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -35,6 +36,15 @@ class Settings(BaseSettings):
     )
     llm_temperature: float = 0.0
     llm_max_tokens: int = 4096
+
+    # ---- Tracing (LangSmith over OTLP) ----
+    tracing_enabled: bool = False
+    langsmith_project: str = "act-agent"
+    # 留空时回退到 LANGSMITH_API_KEY / LANGCHAIN_API_KEY
+    langsmith_api_key: str = ""
+    langsmith_endpoint: str = "https://api.smith.langchain.com"
+    # 可选：完整 OTLP traces URL；留空则由 langsmith_endpoint 推导为 <endpoint>/otel/v1/traces
+    langsmith_traces_endpoint: str = ""
 
     # ---- Auth ----
     jwt_secret: str = "dev-only-secret-change-me-0123456789abcdef"
@@ -78,6 +88,20 @@ class Settings(BaseSettings):
     @property
     def is_default_jwt_secret(self) -> bool:
         return self.jwt_secret.startswith("dev-only-secret")
+
+    @property
+    def resolved_langsmith_api_key(self) -> str:
+        return (
+            self.langsmith_api_key
+            or os.environ.get("LANGSMITH_API_KEY", "")
+            or os.environ.get("LANGCHAIN_API_KEY", "")
+        )
+
+    @property
+    def otlp_traces_endpoint(self) -> str:
+        if self.langsmith_traces_endpoint:
+            return self.langsmith_traces_endpoint
+        return f"{self.langsmith_endpoint.rstrip('/')}/otel/v1/traces"
 
     @property
     def resolved_skills_dir(self) -> Path:

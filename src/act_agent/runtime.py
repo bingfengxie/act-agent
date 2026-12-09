@@ -14,6 +14,7 @@ from act_agent.skills.registry import SkillRegistry
 from act_agent.storage.checkpointer import CheckpointerManager
 from act_agent.storage.db import dispose_db, init_db
 from act_agent.storage.locks import lock_holder
+from act_agent.tracing import configure_tracing, shutdown_tracing
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,7 @@ class AppRuntime:
     async def start(self) -> None:
         if self._started:
             return
+        configure_tracing(self.settings)
         if self.settings.is_default_jwt_secret:
             logger.warning("using default JWT secret - set ACT_AGENT_JWT_SECRET before production")
         await init_db()
@@ -58,6 +60,7 @@ class AppRuntime:
         logger.info("act-agent runtime ready")
 
     async def stop(self) -> None:
+        shutdown_tracing()
         if self.mcp is not None:
             await self.mcp.close()
         await lock_holder.stop()

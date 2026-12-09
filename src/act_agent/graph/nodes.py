@@ -26,6 +26,7 @@ from act_agent.graph.hitl import parse_confirmation
 from act_agent.graph.normalize import normalize_tool_args
 from act_agent.graph.preview import render_preview
 from act_agent.graph.prompts import build_system_prompt
+from act_agent.tracing import annotate_current_run, traced_tool
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,7 @@ async def route_node(state: dict, config: RunnableConfig) -> dict:
     current_skill = state.get("skill")
     task_state = dict(state.get("task_state") or {})
 
+    annotate_current_run(route_input=message[:500])
     decision = await ctx.router.route(message, current_skill=current_skill)
     skill = decision.skill or current_skill
 
@@ -85,6 +87,13 @@ async def route_node(state: dict, config: RunnableConfig) -> dict:
         task_state.setdefault("skill", skill)
 
     logger.info("route: skill=%s current=%s reason=%s", skill, current_skill, decision.reason)
+    annotate_current_run(
+        route_skill=skill,
+        route_previous_skill=current_skill,
+        route_reason=decision.reason,
+        route_confidence=decision.confidence,
+        route_switched=bool(switched),
+    )
     return {"skill": skill, "task_state": task_state}
 
 
@@ -112,6 +121,13 @@ async def collect_node(state: dict, config: RunnableConfig) -> dict:
     message = _human_texts_since(messages, processed)
     # 确认/取消不是新参数，不触发抽取
     if not message or parse_confirmation(message).verdict in {"confirm", "cancel"}:
+        annotate_current_run(
+            collect_skill=state.get("skill") or task_state.get("skill"),
+            collect_skipped=True,
+            collect_skip_reason="没有新的参数或本轮是确认/取消回复",
+            stage=task_state.get("stage"),
+            missing_fields=task_state.get("missing", []),
+        )
         return {"task_state": task_state}
 
     update = await extract_draft(
@@ -122,6 +138,14 @@ async def collect_node(state: dict, config: RunnableConfig) -> dict:
     )
     if update is not None:
         task_state.update(update)
+    annotate_current_run(
+        collect_skill=state.get("skill") or task_state.get("skill"),
+        collect_skipped=update is None,
+        collected_fields=sorted((update or {}).get("draft", {})),
+        missing_fields=(update or {}).get("missing", task_state.get("missing", [])),
+        corrections=(update or {}).get("corrections", task_state.get("corrections", [])),
+        stage=(update or {}).get("stage", task_state.get("stage")),
+    )
     return {"task_state": task_state}
 
 
@@ -141,11 +165,26 @@ async def agent_node(state: dict, config: RunnableConfig) -> dict:
     # 压缩是破坏性的：state.messages 已经是有界尾巴；fit_view 只兜底
     # “当前轮自身就超窗”（多个超大并行工具结果）的极端情况。
     history = ctx.compressor.fit_view(list(state.get("messages", [])))
+    task_state = state.get("task_state") or {}
+    annotate_current_run(
+        skill=state.get("skill"),
+        model=ctx.settings.llm_model,
+        tool_count=len(ctx.tools),
+        available_tools=[t.name for t in ctx.tools],
+        history_messages=len(history),
+        stage=task_state.get("stage"),
+        missing_fields=task_state.get("missing", []),
+    )
 
     model = ctx.llm.bind_tools(ctx.tools) if ctx.tools else ctx.llm
     response = await model.ainvoke([SystemMessage(system_prompt), *history])
     if not isinstance(response, AIMessage):
         response = AIMessage(content=getattr(response, "content", str(response)))
+    content = response.content if isinstance(response.content, str) else str(response.content)
+    annotate_current_run(
+        assistant_text=content,
+        selected_tools=[c.get("name") for c in (response.tool_calls or [])],
+    )
     return {"messages": [response]}
 
 
@@ -166,6 +205,12 @@ async def tools_node(state: dict, config: RunnableConfig) -> dict:
         for call in last.tool_calls
     ]
     write_calls = [c for c in calls if is_write_action(classify_tool(c["name"]))]
+    annotate_current_run(
+        selected_tools=[c["name"] for c in calls],
+        write_tools=[c["name"] for c in write_calls],
+        tool_args=[{"tool": c["name"], "args": c.get("args") or {}} for c in calls],
+        hitl_required=bool(write_calls),
+    )
 
     if write_calls:
         payload = _build_confirmation_payload(write_calls)
@@ -175,6 +220,12 @@ async def tools_node(state: dict, config: RunnableConfig) -> dict:
             answer = interrupt(_build_clarify_payload(payload))
             confirmation = parse_confirmation(str(answer))
 
+        annotate_current_run(
+            hitl_verdict=confirmation.verdict,
+            hitl_reason=confirmation.reason,
+            confirm_prompt=payload.get("confirm_prompt"),
+            confirmation_answer=str(answer),
+        )
         if confirmation.verdict != "confirm":
             await _audit_many(ctx, write_calls, status="cancelled", error=confirmation.reason)
             task_state.update(stage="cancelled", last_result="用户未确认，已取消")
@@ -200,21 +251,26 @@ async def tools_node(state: dict, config: RunnableConfig) -> dict:
     }
 
 
+@traced_tool
 async def _execute_tool(ctx: RunContext, call: dict, task_state: dict) -> ToolMessage:
     name = call["name"]
     args = call.get("args") or {}
     action = classify_tool(name)
+    scope = required_scope(action)
+    annotate_current_run(tool=name, action=action, required_scope=scope, args=args)
 
     tool = ctx.tool_map.get(name)
     if tool is None:
+        annotate_current_run(status="failed", error="tool not found")
         await _audit(ctx, name, action, args, status="failed", error="tool not found")
         return _tool_message(call, f"错误：工具 {name} 不存在或不可用。")
 
-    if not ctx.principal.has(required_scope(action)):
+    if not ctx.principal.has(scope):
+        annotate_current_run(status="denied", error=f"missing scope {scope}")
         await _audit(ctx, name, action, args, status="denied",
-                     error=f"missing scope {required_scope(action)}")
+                     error=f"missing scope {scope}")
         task_state.update(stage="failed", last_result="权限不足")
-        return _tool_message(call, f"权限不足：当前角色缺少 {required_scope(action)}。")
+        return _tool_message(call, f"权限不足：当前角色缺少 {scope}。")
 
     started = time.perf_counter()
     try:
@@ -232,6 +288,13 @@ async def _execute_tool(ctx: RunContext, call: dict, task_state: dict) -> ToolMe
         status, error = "failed", str(exc)[:500]
 
     duration_ms = int((time.perf_counter() - started) * 1000)
+    annotate_current_run(
+        status=status,
+        duration_ms=duration_ms,
+        error=error,
+        result=text,
+        result_chars=len(text),
+    )
     # 全方位审计：读/写/本地工具统一留痕（不再只审计写工具）
     await _audit(ctx, name, action, args, status=status, error=error, duration_ms=duration_ms)
     if is_write_action(action):

@@ -219,6 +219,11 @@ uv run python scripts/provision_tenant.py --tenant acme --username root --passwo
 | `ACT_AGENT_MCP_CONFIG_PATH` | MCP 配置 | `config/mcp.json` |
 | `ACT_AGENT_MAX_CONTEXT_TOKENS` | 上下文预算 | 64000 |
 | `ACT_AGENT_KEEP_RECENT_MESSAGES` | 保留最近条数 | 20 |
+| `ACT_AGENT_TRACING_ENABLED` | 开启 LangSmith trace 上报（OTel/OTLP） | false |
+| `ACT_AGENT_LANGSMITH_PROJECT` | LangSmith 项目名 | act-agent |
+| `ACT_AGENT_LANGSMITH_API_KEY` | 未设置时回退 `LANGSMITH_API_KEY`/`LANGCHAIN_API_KEY` | - |
+| `ACT_AGENT_LANGSMITH_ENDPOINT` | LangSmith API 地址（OTLP 由 `/otel/v1/traces` 推导） | https://api.smith.langchain.com |
+| `ACT_AGENT_LANGSMITH_TRACES_ENDPOINT` | 可选，完整 OTLP traces 地址 | - |
 
 ## Docker
 
@@ -270,4 +275,4 @@ src/act_agent/
 - 租户级模型覆盖尚未实现（租户可覆盖 MCP 服务）
 - 单机 `InMemorySaver` 模式下重启会丢失会话状态，仅用于开发
 - 生产务必设置 `ACT_AGENT_JWT_SECRET`（≥32 字符），默认值仅供开发
-- 默认开启的 `LANGCHAIN_TRACING_V2` 会把对话上报到 LangSmith；本项目 `.env.example` 已显式关闭
+- LangSmith trace 上报默认关闭，由 `ACT_AGENT_TRACING_ENABLED` 控制；开启后对话与工具参数会通过 OTel/OTLP 外发到 LangSmith
