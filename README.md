@@ -233,9 +233,17 @@ uv run python scripts/provision_tenant.py --tenant acme --username root --passwo
 | `ACT_AGENT_OTEL_SERVICE_NAME` | resource `service.name`，留空回退 `app_name` | act-agent |
 | `ACT_AGENT_OTEL_RESOURCE_ATTRIBUTES` | 追加 resource 属性，`k1=v1,k2=v2` 或 JSON | - |
 | `ACT_AGENT_OTEL_TIMEOUT_SECONDS` | 导出超时（秒） | 10 |
+| `ACT_AGENT_OTEL_SAMPLE_ID_HEADER` | 读取样本 id 的请求头，留空则不读 | X-Xie-Eval-Sample-Id |
+| `ACT_AGENT_OTEL_SAMPLE_ID_METADATA_KEY` | 写入 run metadata 的 key | xie_eval.sample_id |
+| `ACT_AGENT_OTEL_SAMPLE_ID_ATTRIBUTE` | 最终落到 span 的属性名 | xie_eval.sample_id |
 
 两条链路彼此独立：只开 LangSmith 时保持原有行为；只开 `ACT_AGENT_OTEL_ENABLED` 时
 span 仍由 LangSmith tracer 生成，但只导出到 `ACT_AGENT_OTEL_ENDPOINT`；两者都开则双写。
+
+评测样本 id：`POST /v1/sessions/{id}/messages` 与 `/resume` 会读取
+`ACT_AGENT_OTEL_SAMPLE_ID_HEADER`（默认 `X-Xie-Eval-Sample-Id`），写入本轮 run
+metadata，并在导出前映射为 span 属性 `xie_eval.sample_id`，整条 trace 的所有 span
+都带该值。只对已开启 OTLP 链路生效；resume 请求也需要带同一个 header。
 
 ## Docker
 

@@ -81,6 +81,12 @@ class Settings(BaseSettings):
     # 形如 "deployment.environment=dev,team=ai"，会合并进 resource
     otel_resource_attributes: str = ""
     otel_timeout_seconds: float = 10.0
+    # ---- sample_id 注入（请求头 → run metadata → span 属性）----
+    otel_sample_id_header: str = "X-Xie-Eval-Sample-Id"
+    # 写入 LangGraph config.metadata 的 key
+    otel_sample_id_metadata_key: str = "xie_eval.sample_id"
+    # 最终出现在 OTLP span 上的属性名
+    otel_sample_id_attribute: str = "xie_eval.sample_id"
 
     # ---- Auth ----
     jwt_secret: str = "dev-only-secret-change-me-0123456789abcdef"

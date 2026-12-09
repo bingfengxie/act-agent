@@ -86,20 +86,31 @@ class AgentService:
             middleware=service_chain(),
         )
 
-    def _config(self, ctx: RunContext, thread_id: str, *, turn_kind: str = "message") -> dict:
+    def _config(
+        self,
+        ctx: RunContext,
+        thread_id: str,
+        *,
+        turn_kind: str = "message",
+        sample_id: str | None = None,
+    ) -> dict:
+        metadata = {
+            "session_id": ctx.session_id,
+            "thread_id": thread_id,
+            "tenant_id": ctx.principal.tenant_id,
+            "user_id": ctx.principal.user_id,
+            "request_id": ctx.request_id,
+            "turn_kind": turn_kind,
+        }
+        # 评测样本 id：来源由 API 层 header 提供，随 run metadata 传给整条 trace。
+        if sample_id:
+            metadata[self.settings.otel_sample_id_metadata_key] = sample_id
         return {
             "configurable": {"thread_id": thread_id, "ctx": ctx},
             "recursion_limit": 40,
             "run_name": "act-agent",
             "tags": ["act-agent", f"tenant:{ctx.principal.tenant_id}", f"turn:{turn_kind}"],
-            "metadata": {
-                "session_id": ctx.session_id,
-                "thread_id": thread_id,
-                "tenant_id": ctx.principal.tenant_id,
-                "user_id": ctx.principal.user_id,
-                "request_id": ctx.request_id,
-                "turn_kind": turn_kind,
-            },
+            "metadata": metadata,
         }
 
     async def stream_turn(
@@ -112,6 +123,7 @@ class AgentService:
         tenant_config: dict | None = None,
         message: str | None = None,
         resume: str | None = None,
+        sample_id: str | None = None,
     ) -> AsyncIterator[dict]:
         try:
             ctx = await self._build_ctx(
@@ -128,7 +140,10 @@ class AgentService:
             return
 
         config = self._config(
-            ctx, thread_id, turn_kind="resume" if message is None else "message"
+            ctx,
+            thread_id,
+            turn_kind="resume" if message is None else "message",
+            sample_id=sample_id,
         )
         # 审计用户原始输入（message 或 resume 回答），切面内部做 PII 脱敏后落库
         user_text = message if message is not None else resume

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,6 +50,17 @@ def _sse_frame(event: str, data: str) -> str:
     return f"event: {event}\ndata: {data}\n\n"
 
 
+def _read_sample_id(request: Request) -> str | None:
+    """从可配置的请求头读取评测样本 id（header 名大小写不敏感）。"""
+    header = get_settings().otel_sample_id_header
+    if not header:
+        return None
+    value = request.headers.get(header)
+    if value is None:
+        return None
+    return value.strip() or None
+
+
 async def _sse(
     *,
     record: SessionRecord,
@@ -57,6 +68,7 @@ async def _sse(
     tenant_config: dict,
     message: str | None = None,
     resume: str | None = None,
+    sample_id: str | None = None,
 ):
     service = runtime.service
     final_status = "idle"
@@ -69,6 +81,7 @@ async def _sse(
             tenant_config=tenant_config,
             message=message,
             resume=resume,
+            sample_id=sample_id,
         ):
             name = event.pop("event")
             if name == "done":
@@ -102,6 +115,7 @@ async def _acquire_or_409(record: SessionRecord) -> None:
 async def send_message(
     session_id: str,
     body: MessageRequest,
+    request: Request,
     principal: Principal = Depends(require_scope(SCOPE_READ)),
     db: AsyncSession = Depends(get_db),
 ):
@@ -114,6 +128,7 @@ async def send_message(
             principal=principal,
             tenant_config=tenant_config,
             message=body.message,
+            sample_id=_read_sample_id(request),
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -124,6 +139,7 @@ async def send_message(
 async def resume(
     session_id: str,
     body: ResumeRequest,
+    request: Request,
     principal: Principal = Depends(require_scope(SCOPE_READ)),
     db: AsyncSession = Depends(get_db),
 ):
@@ -136,6 +152,7 @@ async def resume(
             principal=principal,
             tenant_config=tenant_config,
             resume=body.answer,
+            sample_id=_read_sample_id(request),
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

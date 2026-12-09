@@ -94,7 +94,11 @@ def _configure_with_otel_sink(
         )
         return _fallback_langsmith(settings, api_key, langsmith_enabled)
 
-    processors = [BatchSpanProcessor(otlp_exporter)]
+    processors = []
+    sample_id_processor = _build_sample_id_processor(settings)
+    if sample_id_processor is not None:
+        processors.append(sample_id_processor)
+    processors.append(BatchSpanProcessor(otlp_exporter))
     if langsmith_enabled:
         ls_exporter = _build_langsmith_exporter(settings, api_key)
         if ls_exporter is not None:
@@ -151,6 +155,56 @@ def _clamp_ratio(value: float) -> float:
         return max(0.0, min(1.0, float(value)))
     except (TypeError, ValueError):
         return 1.0
+
+
+class _SampleIdSpanProcessor:
+    """把 LangSmith run metadata 复制成扁平 span 属性。
+
+    LangSmith 的 OTel exporter 会把 run metadata 写成
+    ``langsmith.metadata.<key>``；xie-ai-eval 需要的是 ``<attribute>``。
+    该处理器必须注册在 BatchSpanProcessor 之前，导出序列化时才能看到变更。
+    """
+
+    def __init__(self, metadata_key: str, attribute: str) -> None:
+        self._source = f"langsmith.metadata.{metadata_key}"
+        self._target = attribute
+
+    def on_start(self, span: Any, parent_context: Any = None) -> None:
+        return None
+
+    def _on_ending(self, span: Any) -> None:
+        # OTel SDK 1.46+ 在 span.end() 时同步调用本方法，此时属性仍可写。
+        self._apply(span)
+
+    def on_end(self, span: Any) -> None:
+        # 兼容不支持 _on_ending 的旧 SDK；此时 span 可能已冻结，失败忽略。
+        self._apply(span)
+
+    def _apply(self, span: Any) -> None:
+        try:
+            attributes = getattr(span, "_attributes", None)
+            if attributes is None:
+                return
+            value = attributes.get(self._source)
+            if value is not None and self._target not in attributes:
+                # ReadableSpan 没有公开的写入接口，只能改内部 dict。
+                attributes[self._target] = value
+        except Exception:  # noqa: BLE001 - span 映射失败不应影响导出
+            logger.debug("failed to map sample_id attribute", exc_info=True)
+
+    def shutdown(self) -> None:
+        return None
+
+    def force_flush(self, timeout_millis: int = 30_000) -> bool:
+        return True
+
+
+def _build_sample_id_processor(settings: Settings) -> Any:
+    if not settings.otel_sample_id_metadata_key or not settings.otel_sample_id_attribute:
+        return None
+    return _SampleIdSpanProcessor(
+        settings.otel_sample_id_metadata_key, settings.otel_sample_id_attribute
+    )
 
 
 def _build_otlp_exporter(settings: Settings) -> Any:
