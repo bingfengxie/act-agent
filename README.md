@@ -79,7 +79,7 @@ uv run uvicorn act_agent.main:app --port 8088 --workers 2
 ### CLI（最省事）
 
 ```bash
-uv run python -m act_agent.cli --username operator --password operator123
+uv run python -m act_agent.cli --username admin --password admin123
 ```
 
 输入层使用 `prompt_toolkit`：中文退格/光标正常（macOS 原生 `input()` 基于 libedit，中文宽字符会删不干净）；
