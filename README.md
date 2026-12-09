@@ -224,6 +224,18 @@ uv run python scripts/provision_tenant.py --tenant acme --username root --passwo
 | `ACT_AGENT_LANGSMITH_API_KEY` | 未设置时回退 `LANGSMITH_API_KEY`/`LANGCHAIN_API_KEY` | - |
 | `ACT_AGENT_LANGSMITH_ENDPOINT` | LangSmith API 地址（OTLP 由 `/otel/v1/traces` 推导） | https://api.smith.langchain.com |
 | `ACT_AGENT_LANGSMITH_TRACES_ENDPOINT` | 可选，完整 OTLP traces 地址 | - |
+| `ACT_AGENT_OTEL_ENABLED` | 开启通用 OTLP 上报（如 xie-ai-eval），可与 LangSmith 并存 | false |
+| `ACT_AGENT_OTEL_EXPORT_TARGET` | 上报目标逻辑名，写入资源属性 `export.target` | xie-ai-eval |
+| `ACT_AGENT_OTEL_ENDPOINT` | 标准 OTLP/HTTP traces 地址 | http://127.0.0.1:4318/v1/traces |
+| `ACT_AGENT_OTEL_PROTOCOL` | `http/protobuf` / `grpc` | http/protobuf |
+| `ACT_AGENT_OTEL_HEADERS` | 额外请求头，`k1=v1,k2=v2` 或 JSON | - |
+| `ACT_AGENT_OTEL_SAMPLE_RATIO` | 采样率 0~1 | 1.0 |
+| `ACT_AGENT_OTEL_SERVICE_NAME` | resource `service.name`，留空回退 `app_name` | act-agent |
+| `ACT_AGENT_OTEL_RESOURCE_ATTRIBUTES` | 追加 resource 属性，`k1=v1,k2=v2` 或 JSON | - |
+| `ACT_AGENT_OTEL_TIMEOUT_SECONDS` | 导出超时（秒） | 10 |
+
+两条链路彼此独立：只开 LangSmith 时保持原有行为；只开 `ACT_AGENT_OTEL_ENABLED` 时
+span 仍由 LangSmith tracer 生成，但只导出到 `ACT_AGENT_OTEL_ENDPOINT`；两者都开则双写。
 
 ## Docker
 
@@ -276,3 +288,4 @@ src/act_agent/
 - 单机 `InMemorySaver` 模式下重启会丢失会话状态，仅用于开发
 - 生产务必设置 `ACT_AGENT_JWT_SECRET`（≥32 字符），默认值仅供开发
 - LangSmith trace 上报默认关闭，由 `ACT_AGENT_TRACING_ENABLED` 控制；开启后对话与工具参数会通过 OTel/OTLP 外发到 LangSmith
+- 通用 OTLP 上报默认关闭，由 `ACT_AGENT_OTEL_ENABLED` 控制；开启后同一批 span 会额外外发到 `ACT_AGENT_OTEL_ENDPOINT`（默认 xie-ai-eval）

@@ -12,6 +12,27 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def parse_pairs(raw: str) -> dict[str, str]:
+    """Parse ``k1=v1,k2=v2`` (or JSON object) into a string dict."""
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    if text.startswith("{"):
+        import json
+
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return {}
+        return {str(k): str(v) for k, v in data.items()}
+    pairs: dict[str, str] = {}
+    for item in text.split(","):
+        key, sep, value = item.partition("=")
+        if sep and key.strip():
+            pairs[key.strip()] = value.strip()
+    return pairs
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -45,6 +66,21 @@ class Settings(BaseSettings):
     langsmith_endpoint: str = "https://api.smith.langchain.com"
     # 可选：完整 OTLP traces URL；留空则由 langsmith_endpoint 推导为 <endpoint>/otel/v1/traces
     langsmith_traces_endpoint: str = ""
+
+    # ---- Generic OTLP export sink (e.g. xie-ai-eval) ----
+    # 与 LangSmith 链路相互独立：可只开其一，也可同时开启双写。
+    otel_enabled: bool = False
+    otel_export_target: str = "xie-ai-eval"
+    otel_endpoint: str = "http://127.0.0.1:4318/v1/traces"
+    otel_protocol: str = "http/protobuf"  # http/protobuf | grpc
+    # 形如 "authorization=Bearer xxx,k2=v2"，也支持 JSON 对象
+    otel_headers: str = ""
+    otel_sample_ratio: float = 1.0
+    # 留空回退到 app_name
+    otel_service_name: str = ""
+    # 形如 "deployment.environment=dev,team=ai"，会合并进 resource
+    otel_resource_attributes: str = ""
+    otel_timeout_seconds: float = 10.0
 
     # ---- Auth ----
     jwt_secret: str = "dev-only-secret-change-me-0123456789abcdef"
@@ -102,6 +138,18 @@ class Settings(BaseSettings):
         if self.langsmith_traces_endpoint:
             return self.langsmith_traces_endpoint
         return f"{self.langsmith_endpoint.rstrip('/')}/otel/v1/traces"
+
+    @property
+    def parsed_otel_headers(self) -> dict[str, str]:
+        return parse_pairs(self.otel_headers)
+
+    @property
+    def parsed_otel_resource_attributes(self) -> dict[str, str]:
+        return parse_pairs(self.otel_resource_attributes)
+
+    @property
+    def resolved_otel_service_name(self) -> str:
+        return self.otel_service_name or self.app_name
 
     @property
     def resolved_skills_dir(self) -> Path:
