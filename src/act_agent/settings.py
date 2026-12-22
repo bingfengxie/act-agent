@@ -6,7 +6,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -35,7 +35,8 @@ def parse_pairs(raw: str) -> dict[str, str]:
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        # Resolve the repo .env regardless of the process working directory.
+        env_file=str(REPO_ROOT / ".env"),
         env_file_encoding="utf-8",
         env_prefix="ACT_AGENT_",
         extra="ignore",
@@ -49,12 +50,11 @@ class Settings(BaseSettings):
     llm_provider: str = "openai"  # openai | anthropic
     llm_model: str = "deepseek-flash"
     llm_base_url: str = "https://api.deepseek.com"
-    llm_api_key: str = Field(
-        default="",
-        validation_alias=AliasChoices(
-            "ACT_AGENT_LLM_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"
-        ),
-    )
+    # Reads ACT_AGENT_LLM_API_KEY from process env (higher priority) or .env.
+    # Fallback to DEEPSEEK_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY is
+    # applied after settings sources resolve, so a key configured in .env is
+    # not shadowed by a DEEPSEEK_API_KEY exported in the shell.
+    llm_api_key: str = ""
     llm_temperature: float = 0.0
     llm_max_tokens: int = 4096
 
@@ -122,6 +122,16 @@ class Settings(BaseSettings):
     # ---- Server ----
     host: str = "0.0.0.0"
     port: int = 8088
+
+    @model_validator(mode="after")
+    def _fallback_llm_api_key(self) -> "Settings":
+        if not self.llm_api_key:
+            for name in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+                value = os.environ.get(name, "")
+                if value:
+                    self.llm_api_key = value
+                    break
+        return self
 
     @property
     def compression_threshold(self) -> int:
