@@ -95,9 +95,9 @@ def _configure_with_otel_sink(
         return _fallback_langsmith(settings, api_key, langsmith_enabled)
 
     processors = []
-    sample_id_processor = _build_sample_id_processor(settings)
-    if sample_id_processor is not None:
-        processors.append(sample_id_processor)
+    trial_id_processor = _build_trial_id_processor(settings)
+    if trial_id_processor is not None:
+        processors.append(trial_id_processor)
     processors.append(BatchSpanProcessor(otlp_exporter))
     if langsmith_enabled:
         ls_exporter = _build_langsmith_exporter(settings, api_key)
@@ -157,7 +157,7 @@ def _clamp_ratio(value: float) -> float:
         return 1.0
 
 
-class _SampleIdSpanProcessor:
+class _TrialIdSpanProcessor:
     """把 LangSmith run metadata 复制成扁平 span 属性。
 
     LangSmith 的 OTel exporter 会把 run metadata 写成
@@ -190,7 +190,7 @@ class _SampleIdSpanProcessor:
                 # ReadableSpan 没有公开的写入接口，只能改内部 dict。
                 attributes[self._target] = value
         except Exception:  # noqa: BLE001 - span 映射失败不应影响导出
-            logger.debug("failed to map sample_id attribute", exc_info=True)
+            logger.debug("failed to map trial_id attribute", exc_info=True)
 
     def shutdown(self) -> None:
         return None
@@ -199,11 +199,11 @@ class _SampleIdSpanProcessor:
         return True
 
 
-def _build_sample_id_processor(settings: Settings) -> Any:
-    if not settings.otel_sample_id_metadata_key or not settings.otel_sample_id_attribute:
+def _build_trial_id_processor(settings: Settings) -> Any:
+    if not settings.otel_trial_id_metadata_key or not settings.otel_trial_id_attribute:
         return None
-    return _SampleIdSpanProcessor(
-        settings.otel_sample_id_metadata_key, settings.otel_sample_id_attribute
+    return _TrialIdSpanProcessor(
+        settings.otel_trial_id_metadata_key, settings.otel_trial_id_attribute
     )
 
 

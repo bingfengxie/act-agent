@@ -92,7 +92,7 @@ class AgentService:
         thread_id: str,
         *,
         turn_kind: str = "message",
-        sample_id: str | None = None,
+        trial_id: str | None = None,
     ) -> dict:
         metadata = {
             "session_id": ctx.session_id,
@@ -102,9 +102,9 @@ class AgentService:
             "request_id": ctx.request_id,
             "turn_kind": turn_kind,
         }
-        # 评测样本 id：来源由 API 层 header 提供，随 run metadata 传给整条 trace。
-        if sample_id:
-            metadata[self.settings.otel_sample_id_metadata_key] = sample_id
+        # 评测 Trial id：来源由 API 层 header 提供，随 run metadata 传给整条 trace。
+        if trial_id:
+            metadata[self.settings.otel_trial_id_metadata_key] = trial_id
         return {
             "configurable": {"thread_id": thread_id, "ctx": ctx},
             "recursion_limit": 40,
@@ -123,7 +123,7 @@ class AgentService:
         tenant_config: dict | None = None,
         message: str | None = None,
         resume: str | None = None,
-        sample_id: str | None = None,
+        trial_id: str | None = None,
     ) -> AsyncIterator[dict]:
         try:
             ctx = await self._build_ctx(
@@ -143,7 +143,7 @@ class AgentService:
             ctx,
             thread_id,
             turn_kind="resume" if message is None else "message",
-            sample_id=sample_id,
+            trial_id=trial_id,
         )
         # 审计用户原始输入（message 或 resume 回答），切面内部做 PII 脱敏后落库
         user_text = message if message is not None else resume
