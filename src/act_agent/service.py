@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator
+from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
@@ -24,6 +25,20 @@ from act_agent.skills.tools import build_skill_tools
 from act_agent.tracing import annotate_current_run, traced
 
 logger = logging.getLogger(__name__)
+
+
+def _context_outputs(output: Any) -> dict:
+    """Trace only safe context summary, never RunContext/settings/secrets."""
+    principal = getattr(output, "principal", None)
+    tools = getattr(output, "tools", None) or []
+    return {
+        "session_id": getattr(output, "session_id", None),
+        "thread_id": getattr(output, "thread_id", None),
+        "request_id": getattr(output, "request_id", None),
+        "tenant_id": getattr(principal, "tenant_id", None),
+        "user_id": getattr(principal, "user_id", None),
+        "tool_count": len(tools),
+    }
 
 
 def _context_inputs(inputs: dict) -> dict:
@@ -45,7 +60,11 @@ class AgentService:
         self.llm = llm
         self.graph = graph
 
-    @traced("prepare_context", process_inputs=_context_inputs)
+    @traced(
+        "prepare_context",
+        process_inputs=_context_inputs,
+        process_outputs=_context_outputs,
+    )
     async def _build_ctx(
         self,
         *,

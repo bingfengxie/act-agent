@@ -83,3 +83,65 @@ def test_read_trial_id_from_header(monkeypatch):
     assert chat._read_trial_id(_Request({})) is None
     assert chat._read_trial_id(_Request({"x-xie-eval-trial-id": "   "})) is None
 
+
+
+def _tracer_with_redaction():
+    from act_agent.tracing import _RedactionSpanProcessor
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(_RedactionSpanProcessor())
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    return provider.get_tracer(__name__), exporter
+
+
+def test_redaction_processor_masks_secrets_before_export():
+    import json
+
+    tracer, exporter = _tracer_with_redaction()
+    secret_payload = json.dumps(
+        {
+            "settings": {
+                "llm_api_key": "sk-secret123456",
+                "langsmith_api_key": "ls-secret-abcdef",
+                "max_tokens": 4096,
+            }
+        }
+    )
+    with tracer.start_as_current_span("prepare_context") as span:
+        span.set_attribute("gen_ai.completion", secret_payload)
+        span.set_attribute("authorization", "Bearer abcdef123456")
+        span.set_attribute("token_count", 9)
+        span.set_attribute("xie_eval.trial_id", "act-create-001#trial-1")
+
+    attrs = exporter.get_finished_spans()[0].attributes
+    assert "sk-secret123456" not in attrs["gen_ai.completion"]
+    assert "ls-secret-abcdef" not in attrs["gen_ai.completion"]
+    assert '"llm_api_key": "******"' in attrs["gen_ai.completion"]
+    assert '"max_tokens": 4096' in attrs["gen_ai.completion"]
+    assert attrs["authorization"] == "******"
+    assert attrs["token_count"] == 9
+    assert attrs["xie_eval.trial_id"] == "act-create-001#trial-1"
+
+
+def test_context_outputs_do_not_include_settings_or_secrets():
+    from act_agent.service import _context_outputs
+
+    output = SimpleNamespace(
+        principal=SimpleNamespace(tenant_id="t1", user_id="u1"),
+        tools=[object(), object(), object()],
+        settings=Settings(llm_api_key="sk-must-not-leak"),
+        session_id="s1",
+        thread_id="th1",
+        request_id="r1",
+    )
+    traced = _context_outputs(output)
+    assert traced == {
+        "session_id": "s1",
+        "thread_id": "th1",
+        "request_id": "r1",
+        "tenant_id": "t1",
+        "user_id": "u1",
+        "tool_count": 3,
+    }
+    assert "sk-must-not-leak" not in repr(traced)

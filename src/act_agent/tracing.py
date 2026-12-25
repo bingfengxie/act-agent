@@ -16,6 +16,7 @@ import os
 from collections.abc import Callable
 from typing import Any
 
+from act_agent.redaction import redact_value
 from act_agent.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -94,7 +95,7 @@ def _configure_with_otel_sink(
         )
         return _fallback_langsmith(settings, api_key, langsmith_enabled)
 
-    processors = []
+    processors = [_RedactionSpanProcessor()]
     trial_id_processor = _build_trial_id_processor(settings)
     if trial_id_processor is not None:
         processors.append(trial_id_processor)
@@ -191,6 +192,43 @@ class _TrialIdSpanProcessor:
                 attributes[self._target] = value
         except Exception:  # noqa: BLE001 - span 映射失败不应影响导出
             logger.debug("failed to map trial_id attribute", exc_info=True)
+
+    def shutdown(self) -> None:
+        return None
+
+    def force_flush(self, timeout_millis: int = 30_000) -> bool:
+        return True
+
+
+class _RedactionSpanProcessor:
+    """Mask secret-bearing span attributes before any exporter sees them."""
+
+    def on_start(self, span: Any, parent_context: Any = None) -> None:
+        return None
+
+    def _on_ending(self, span: Any) -> None:
+        self._apply(span)
+
+    def on_end(self, span: Any) -> None:
+        self._apply(span)
+
+    def _apply(self, span: Any) -> None:
+        try:
+            attributes = getattr(span, "_attributes", None)
+            if attributes is not None:
+                redacted = redact_value(dict(attributes))
+                attributes.clear()
+                attributes.update(redacted)
+            events = getattr(span, "_events", None)
+            if isinstance(events, tuple):
+                for event in events:
+                    event_attrs = getattr(event, "attributes", None)
+                    if event_attrs is not None:
+                        redacted = redact_value(dict(event_attrs))
+                        event_attrs.clear()
+                        event_attrs.update(redacted)
+        except Exception:  # noqa: BLE001 - redaction must never break export
+            logger.debug("failed to redact span attributes", exc_info=True)
 
     def shutdown(self) -> None:
         return None
