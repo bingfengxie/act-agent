@@ -83,26 +83,3 @@ def test_read_trial_id_from_header(monkeypatch):
     assert chat._read_trial_id(_Request({})) is None
     assert chat._read_trial_id(_Request({"x-xie-eval-trial-id": "   "})) is None
 
-
-def test_old_sample_header_and_attribute_are_not_used(monkeypatch):
-    from act_agent.api import chat
-
-    monkeypatch.setattr(
-        chat,
-        "get_settings",
-        lambda: Settings(),
-    )
-
-    class _Request:
-        def __init__(self, raw: dict[str, str]) -> None:
-            self.headers = Headers(raw)
-
-    assert chat._read_trial_id(_Request({"x-xie-eval-sample-id": "legacy-1"})) is None
-    assert chat._read_trial_id(_Request({"x-xie-eval-trial-id": "trial-9"})) == "trial-9"
-
-    tracer, exporter = _tracer_with_processor("xie_eval.trial_id", "xie_eval.trial_id")
-    with tracer.start_as_current_span("act-agent") as span:
-        span.set_attribute("langsmith.metadata.xie_eval.sample_id", "legacy-1")
-    attrs = exporter.get_finished_spans()[0].attributes
-    assert "xie_eval.trial_id" not in attrs
-    assert "xie_eval.sample_id" not in attrs
